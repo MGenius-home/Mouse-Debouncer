@@ -5,7 +5,7 @@ A small performant Windows "tray application" which suppresses false double clic
 ## Usage
 1. Download the latest [release](https://github.com/MGenius-home/Mouse-Debouncer/releases).
 2. Preferably create a shortcut, batch script, task, etc to set command-line options and/or to put it into the autostart.
-3. *Test and customize the thresholds for the best possible experience.*
+3. *Test and customize the thresholds for the best possible experience.* Left-click the tray icon (or right-click → **Click Timing Monitor...**) to open a small test window showing the last 15 click intervals (`Up→Down` and `Down→Down` in ms) and whether each click was `OK` or `BLOCKED`.
 4. Enjoy!
 
 > **Windows 11 Notes:**
