@@ -3,10 +3,14 @@ A small performant Windows "tray application" which suppresses false double clic
 `false double click = elapsed time between last mouseup and current mousedown event <= threshold`
 
 ## Usage
-1. Download the latest [release](https://github.com/marvinlehmann/Mouse-Debouncer/releases).
+1. Download the latest [release](https://github.com/MGenius-home/Mouse-Debouncer/releases).
 2. Preferably create a shortcut, batch script, task, etc to set command-line options and/or to put it into the autostart.
 3. *Test and customize the thresholds for the best possible experience.*
 4. Enjoy!
+
+> **Windows 11 Notes:**
+> - To debounce clicks inside elevated (Run as Administrator) windows, run Mouse Debouncer as Administrator (e.g., via Task Scheduler at logon with *Run with highest privileges*).
+> - New tray icons are hidden in the system tray overflow (`^`) by default; pin it under *Settings → Personalization → Taskbar → Other system tray icons* if desired.
 
 ## Command-Line Options
 
@@ -20,7 +24,8 @@ A small performant Windows "tray application" which suppresses false double clic
 | **-m** or **--middle** | *[threshold]* | Enables monitoring and/or sets the threshold of the middle mouse button. |
 | **-b** or **--four** | *[threshold]* | Enables monitoring and/or sets the threshold of the 4th "back" mouse button. |
 | **-f** or **--five** | *[threshold]* | Enables monitoring and/or sets the threshold of the 5th "forward" mouse button. |
-| **-q** or **--qpc** | | Enables high-resolution time stamps for interval measurements. (<1µs vs 15.6ms) |
+| **-q** or **--qpc** | | Enables high-resolution time stamps for interval measurements (<1µs). *(Enabled by default)* |
+| **-n** or **--no-qpc** | | Falls back to standard hook message timestamps (~15.6ms resolution). |
 
 #### Examples:
 

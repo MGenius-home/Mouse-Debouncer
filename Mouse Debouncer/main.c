@@ -1,5 +1,4 @@
 #pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "Winmm.lib")
 #pragma comment(linker,"/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define STRICT
 #define OPTPARSE_IMPLEMENTATION
@@ -45,6 +44,7 @@ typedef struct
 {
 	bool isMonitored;
 	bool isBlocked;
+	bool hasPreviousTime;
 	uint32_t blocks;
 	uint64_t previousTime;
 	uint64_t threshold;
@@ -53,7 +53,7 @@ typedef struct
 
 static LRESULT CALLBACK WindowProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam);
-static inline bool RegisterInvisibleClass(const HINSTANCE hInstance);
+static inline ATOM RegisterInvisibleClass(const HINSTANCE hInstance);
 static bool AddNotifyIcon(const HINSTANCE hInstance, const HWND hWnd, const bool restore);
 static void RemoveNotifyIcon();
 static bool InstallMSLLHook();
@@ -72,15 +72,21 @@ static LPCWSTR CLASSNAME = L"MouseDebouncerWndClass";
 static HHOOK msll_hook = NULL;
 static NOTIFYICONDATA notify_icon_data;
 static MOUSEBUTTONDATA mouse_button_data[MOUSE_BUTTON_COUNT];
-static int32_t double_click_threshold_ms_max = 500;
-static int32_t double_click_threshold_ms_min = 1;
+static const int32_t double_click_threshold_ms_max = 500;
+static const int32_t double_click_threshold_ms_min = 1;
 static uint32_t double_click_threshold_ms = 60;
-static uint64_t double_click_threshold;
 static uint64_t counts_per_second;
-static bool use_qpc;
+static bool use_qpc = true;
 
 int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ PWSTR lpCmdLine, _In_ int nCmdShow)
 {
+	UNREFERENCED_PARAMETER(hPrevInstance);
+	UNREFERENCED_PARAMETER(lpCmdLine);
+	UNREFERENCED_PARAMETER(nCmdShow);
+
+	// Enable Per-Monitor V2 DPI awareness for crisp dialogs, tray icons, and menu positioning on Windows 10/11.
+	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
 	// Limit the application to one instance.
 	const HANDLE mutex = CreateMutex(NULL, TRUE, L"{05B95384-625D-491A-A326-94758957C021}");
 	if (!mutex)
@@ -91,6 +97,7 @@ int CALLBACK wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 	if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_ACCESS_DENIED)
 	{
 		ShowErrorMessageBox(L"Only one instance at a time!");
+		CloseHandle(mutex);
 		return EXIT_SUCCESS;
 	}
 
@@ -188,7 +195,7 @@ static LRESULT CALLBACK WindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 			PostQuitMessage(0);
 			return 0;
 		default:
-			if (uMsg == wm_taskbarcreated)
+			if (wm_taskbarcreated != 0 && uMsg == wm_taskbarcreated)
 				AddNotifyIcon((HINSTANCE)GetModuleHandle(NULL), hWnd, true);
 			break;
 	}
@@ -209,24 +216,34 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 		{
 			uint64_t currentTime;
 			if (use_qpc)
-				// Casting should be fine because LARGE_INTEGER is a union containing LONGLONG next to the parts struct,
-				// so the memory layout will not be a problem (?) - otherwise QuadPart of a temporal LI has to be used.
-				QueryPerformanceCounter((LARGE_INTEGER*)&currentTime);
+			{
+				LARGE_INTEGER li;
+				QueryPerformanceCounter(&li);
+				currentTime = (uint64_t)li.QuadPart;
+			}
 			else
+			{
 				currentTime = pdata->time;
+			}
 
 			switch (wParam)
 			{
 				case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
 				{
-					const uint64_t elapsedTime = currentTime - mouse_button_data[pressedButton].previousTime;
-					if (!mouse_button_data[pressedButton].isBlocked && elapsedTime <= double_click_threshold)
+					if (!mouse_button_data[pressedButton].isBlocked && mouse_button_data[pressedButton].hasPreviousTime)
 					{
-						mouse_button_data[pressedButton].isBlocked = true;
-						mouse_button_data[pressedButton].blocks++;
-						DEBUG_PRINTF(L"blocked 0x%04X (%I64u)\n", wParam, elapsedTime);
-						// Return nonzero value to prevent the system from passing the message to the rest of the hook chain.
-						return 1;
+						const uint64_t elapsedTime = use_qpc
+							? (currentTime - mouse_button_data[pressedButton].previousTime)
+							: (uint64_t)(DWORD)((DWORD)currentTime - (DWORD)mouse_button_data[pressedButton].previousTime);
+
+						if (elapsedTime <= mouse_button_data[pressedButton].threshold)
+						{
+							mouse_button_data[pressedButton].isBlocked = true;
+							mouse_button_data[pressedButton].blocks++;
+							DEBUG_PRINTF(L"blocked 0x%04X (%I64u)\n", (unsigned int)wParam, elapsedTime);
+							// Return nonzero value to prevent the system from passing the message to the rest of the hook chain.
+							return 1;
+						}
 					}
 					break;
 				}
@@ -240,6 +257,7 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 					}
 
 					mouse_button_data[pressedButton].previousTime = currentTime;
+					mouse_button_data[pressedButton].hasPreviousTime = true;
 					break;
 				}
 				default: ;
@@ -250,7 +268,7 @@ static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lPara
 	return CallNextHookEx(msll_hook, nCode, wParam, lParam);
 }
 
-static bool RegisterInvisibleClass(const HINSTANCE hInstance)
+static inline ATOM RegisterInvisibleClass(const HINSTANCE hInstance)
 {
 	// Set the few window class information required for creating an invisible window.
 	WNDCLASSEX wc = { 0 };
@@ -276,7 +294,7 @@ static bool AddNotifyIcon(const HINSTANCE hInstance, const HWND hWnd, const bool
 		// Using NOTIFYICON_VERSION_4 because it's recommended for Windows Vista and later.
 		notify_icon_data.uVersion = NOTIFYICON_VERSION_4;
 
-		StringCchCopy(notify_icon_data.szTip, wcslen(APPNAME) + 1, APPNAME);
+		StringCchCopy(notify_icon_data.szTip, ARRAYSIZE(notify_icon_data.szTip), APPNAME);
 
 		// Using LoadIconMetric to ensure that the correct icon is loaded and scaled appropriately.
 		if (FAILED(LoadIconMetric(hInstance, MAKEINTRESOURCE(IDI_NOTIFYICON), LIM_SMALL, &notify_icon_data.hIcon)))
@@ -324,7 +342,11 @@ static bool InstallMSLLHook()
 
 static void UninstallMSLLHook()
 {
-	if (msll_hook) UnhookWindowsHookEx(msll_hook);
+	if (msll_hook)
+	{
+		UnhookWindowsHookEx(msll_hook);
+		msll_hook = NULL;
+	}
 }
 
 static void ProcessCommandLineArgs()
@@ -332,6 +354,7 @@ static void ProcessCommandLineArgs()
 	struct optparse_long longopts[] =
 	{
 		{ L"qpc", L'q', OPTPARSE_NONE },
+		{ L"no-qpc", L'n', OPTPARSE_NONE },
 		{ L"threshold", L't', OPTPARSE_REQUIRED },
 		{ L"left", L'l', OPTPARSE_OPTIONAL },
 		{ L"right", L'r', OPTPARSE_OPTIONAL },
@@ -352,6 +375,9 @@ static void ProcessCommandLineArgs()
 		{
 			case L'q':
 				use_qpc = true;
+				break;
+			case L'n':
+				use_qpc = false;
 				break;
 			case L't':
 				SetDoubleClickThreshold(_wtoi(options.optarg), MOUSE_BUTTON_COUNT);
@@ -383,35 +409,32 @@ static void ProcessCommandLineArgs()
 
 static void PrepareMouseButtonData()
 {
-	if (use_qpc && !QueryPerformanceFrequency((LARGE_INTEGER*)&counts_per_second))
+	LARGE_INTEGER freq;
+	if (use_qpc && !QueryPerformanceFrequency(&freq))
 	{
 		// That shouldn't happen for systems that run on Windows XP or later.
 		ShowErrorMessageBox(
-			L"Apparently your system doesn't support the high-resolution performance counter."
-			L"Please remove -q; --qpc from the command line parameters."
+			L"Apparently your system doesn't support the high-resolution performance counter.\n"
 			L"Switching to the ordinary timing method now.");
 		use_qpc = false;
 	}
-
-	if (use_qpc)
-		// double_click_threshold : counts per x ms
-		// Setting it like that will safe time in the hook callback because we do not have to convert the counts to ms everytime.
-		double_click_threshold = double_click_threshold_ms * counts_per_second / 1000;
-	else
-		double_click_threshold = double_click_threshold_ms;
+	else if (use_qpc)
+	{
+		counts_per_second = (uint64_t)freq.QuadPart;
+	}
 
 	// Set the individual button thresholds to the global threshold if they weren't specified in the launch options.
 	bool isButtonSpecified = false;
 	for (int i = MOUSE_BUTTON_COUNT; i--;)
 	{
 		if (!mouse_button_data[i].thresholdMs)
-		{
-			mouse_button_data[i].threshold = double_click_threshold_ms;
 			mouse_button_data[i].thresholdMs = double_click_threshold_ms;
-		}
 
 		if (use_qpc)
-			mouse_button_data[i].threshold *= counts_per_second / 1000;
+			// Precompute counts per thresholdMs to avoid division in the hook callback.
+			mouse_button_data[i].threshold = ((uint64_t)mouse_button_data[i].thresholdMs * counts_per_second) / 1000;
+		else
+			mouse_button_data[i].threshold = mouse_button_data[i].thresholdMs;
 
 		if (mouse_button_data[i].isMonitored)
 			isButtonSpecified = true;
@@ -434,7 +457,7 @@ static void SetDoubleClickThreshold(const int threshold, const MouseButton butto
 			mouse_button_data[button].thresholdMs = threshold;
 	}
 	else
-		ShowErrorMessageBox(L"Invalid threshold for '%s Mouse Button': %d (min: %I32ums max: %I32ums)",
+		ShowErrorMessageBox(L"Invalid threshold for '%s Mouse Button': %d (min: %I32dms max: %I32dms)",
 			GetButtonName(button), threshold, double_click_threshold_ms_min, double_click_threshold_ms_max);
 }
 
@@ -476,6 +499,7 @@ static void ShowContextMenu(const HWND hWnd, const int x, const int y)
 
 		// The window does not receive a WM_COMMAND message from the menu until the function returns.
 		TrackPopupMenu(hMenu, TPM_BOTTOMALIGN, x, y, 0, hWnd, NULL);
+		PostMessage(hWnd, WM_NULL, 0, 0);
 		DestroyMenu(hMenu);
 	}
 	else
@@ -509,7 +533,9 @@ static inline MouseButton GetButtonByWParam(const WPARAM wParam, const PMSLLHOOK
 		case WM_MBUTTONDOWN: case WM_MBUTTONUP:
 			return MOUSE_BUTTON_MIDDLE;
 		case WM_XBUTTONDOWN: case WM_XBUTTONUP:
-			return HIWORD(pdata->mouseData) == XBUTTON1	? MOUSE_BUTTON_X1 : MOUSE_BUTTON_X2;
+			if (HIWORD(pdata->mouseData) == XBUTTON1) return MOUSE_BUTTON_X1;
+			if (HIWORD(pdata->mouseData) == XBUTTON2) return MOUSE_BUTTON_X2;
+			return MOUSE_BUTTON_UNKNOWN;
 		default: 
 			return MOUSE_BUTTON_UNKNOWN; // That shouldn't happen..
 	}

@@ -130,7 +130,7 @@ optparse_error(struct optparse *options, const wchar_t *msg, const wchar_t *data
 		options->errmsg[p++] = *msg++;
 	while (*sep)
 		options->errmsg[p++] = *sep++;
-	while (p < sizeof(options->errmsg) - 2 && *data)
+	while (p < (sizeof(options->errmsg) / sizeof(options->errmsg[0])) - 2 && *data)
 		options->errmsg[p++] = *data++;
 	options->errmsg[p++] = L'\'';
 	options->errmsg[p++] = L'\0';

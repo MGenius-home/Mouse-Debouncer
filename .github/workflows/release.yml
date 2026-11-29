@@ -1,0 +1,51 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [ master, main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build Release (x64)
+        run: msbuild "Mouse Debouncer\Mouse Debouncer.sln" /m /p:Configuration=Release /p:Platform=x64
+
+      - name: Build Release (Win32)
+        run: msbuild "Mouse Debouncer\Mouse Debouncer.sln" /m /p:Configuration=Release /p:Platform=x86
+
+      - name: Stage release binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "Mouse Debouncer\x64\Release\Mouse Debouncer.exe" "dist\MouseDebouncer64.exe"
+          Copy-Item "Mouse Debouncer\Release\Mouse Debouncer.exe" "dist\MouseDebouncer32.exe"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MouseDebouncer-binaries
+          path: dist\*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/MouseDebouncer64.exe
+            dist/MouseDebouncer32.exe
